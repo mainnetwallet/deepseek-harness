@@ -40,7 +40,7 @@ echo "::endgroup::"
 echo "::group::export + pack"
 cid="$(docker create --platform linux/arm64 dsh-rootfs:ci /bin/true)"
 mkdir -p "$work/rootfs"
-docker export "$cid" | sudo tar -x -p --numeric-owner -C "$work/rootfs" --exclude='./dev/*' --exclude='./proc/*' --exclude='./sys/*'
+docker export "$cid" | sudo tar -x -p --numeric-owner -C "$work/rootfs"
 docker rm "$cid" >/dev/null
 sudo chown -R "$(id -u):$(id -g)" "$work/rootfs"
 sudo chmod -R u+rwX "$work/rootfs"

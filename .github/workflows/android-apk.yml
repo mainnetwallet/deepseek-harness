@@ -80,8 +80,6 @@ jobs:
 
       - name: Build APK
         working-directory: android
-        env:
-          DSH_KEYSTORE_FILE: ${{ secrets.ANDROID_KEYSTORE_FILE }}
         run: |
           gradle --no-daemon assembleRelease \
             -PversionCode=${{ github.run_number }} \

@@ -37,8 +37,9 @@ The workflow takes roughly 15–30 minutes. By default it bundles the `@deepseek
 `apps/cli/package.json`; the *dsh_version* input overrides it.
 
 The APK is signed with `android/sideload.keystore` (a public development key) so that every build can be
-installed over the previous one. To sign with your own key, add repository secrets and pass them as
-`DSH_KEYSTORE_FILE` (path), `DSH_KEYSTORE_PASSWORD`, `DSH_KEY_ALIAS`, `DSH_KEY_PASSWORD`.
+installed over the previous one. To use your own key, replace that file (and the passwords in
+`app/build.gradle.kts`), or provide `DSH_KEYSTORE_FILE`, `DSH_KEYSTORE_PASSWORD`, `DSH_KEY_ALIAS` and
+`DSH_KEY_PASSWORD` as environment variables in the workflow.
 
 ## Installing and using
 

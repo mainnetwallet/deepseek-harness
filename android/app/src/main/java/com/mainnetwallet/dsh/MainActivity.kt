@@ -231,7 +231,7 @@ class MainActivity : Activity(), ServerState.Listener {
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>?,
-                fileChooserParams: FileChooserParams?,
+                fileChooserParams: WebChromeClient.FileChooserParams?,
             ): Boolean {
                 if (filePathCallback == null || fileChooserParams == null) return false
                 fileCallback?.onReceiveValue(null)

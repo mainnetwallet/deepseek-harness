@@ -264,12 +264,22 @@ class ServerService : Service(), ServerState.Listener {
             Thread {
                 try {
                     Thread.sleep(3000)
-                    if (proc.isAlive) proc.destroyForcibly()
+                    if (stillRunning(proc)) {
+                        if (Build.VERSION.SDK_INT >= 26) proc.destroyForcibly() else proc.destroy()
+                    }
                 } catch (e: Exception) {
                 }
             }.start()
         } catch (e: Exception) {
         }
+    }
+
+    /** Process.isAlive() needs API 26; this works on API 24+. */
+    private fun stillRunning(proc: Process): Boolean = try {
+        proc.exitValue()
+        false
+    } catch (e: IllegalThreadStateException) {
+        true
     }
 
     private fun stopForegroundCompat() {
