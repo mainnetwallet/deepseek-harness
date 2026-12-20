@@ -1,0 +1,107 @@
+name: Android APK
+
+# Builds the DeepSeek Harness Android app (android/) into an installable APK.
+# Run it from the Actions tab ("Run workflow"), or just push to the android-apk branch.
+on:
+  workflow_dispatch:
+    inputs:
+      dsh_version:
+        description: "npm version of @deepseek-ai/dsh to bundle (empty = the version in apps/cli/package.json)"
+        required: false
+        default: ""
+  push:
+    branches: [android-apk]
+    paths:
+      - "android/**"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /android/
+            /apps/cli/package.json
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve the dsh version to bundle
+        run: |
+          V="${{ github.event.inputs.dsh_version }}"
+          if [ -z "$V" ]; then V="$(node -p "require('./apps/cli/package.json').version")"; fi
+          if ! npm view "@deepseek-ai/dsh@$V" version >/dev/null 2>&1; then
+            echo "@deepseek-ai/dsh@$V is not on npm, falling back to latest"
+            V="$(npm view @deepseek-ai/dsh version)"
+          fi
+          echo "Bundling @deepseek-ai/dsh@$V"
+          echo "DSH_VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Install tools for proot packaging
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf binutils
+
+      - name: Fetch proot for Android
+        run: bash android/scripts/fetch-proot.sh
+
+      - name: Build the Linux runtime (arm64)
+        run: bash android/scripts/build-rootfs.sh
+
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build APK
+        working-directory: android
+        env:
+          DSH_KEYSTORE_FILE: ${{ secrets.ANDROID_KEYSTORE_FILE }}
+        run: |
+          gradle --no-daemon assembleRelease \
+            -PversionCode=${{ github.run_number }} \
+            -PversionName="${DSH_VERSION}-${{ github.run_number }}"
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release.apk ../dist/deepseek-harness-android.apk
+          ls -lh ../dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-harness-android
+          path: dist/deepseek-harness-android.apk
+          compression-level: 0
+
+      - name: Publish a download link (pre-release "android-latest")
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create android-latest dist/deepseek-harness-android.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Android APK (build ${{ github.run_number }})" \
+            --notes "DeepSeek Harness ${DSH_VERSION} for Android (arm64). Install the APK and open it; the server starts automatically."

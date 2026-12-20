@@ -1,0 +1,11 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+
+# Produced by CI (scripts/fetch-proot.sh and scripts/build-rootfs.sh); too large / binary to commit.
+app/src/main/assets/rootfs.zip
+app/src/main/assets/rootfs.manifest.jsonl
+app/src/main/assets/rootfs.version
+app/src/main/jniLibs/
