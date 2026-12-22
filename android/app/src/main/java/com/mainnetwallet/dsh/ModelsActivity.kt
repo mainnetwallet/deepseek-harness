@@ -51,7 +51,7 @@ class ModelsActivity : Activity() {
         super.onCreate(savedInstanceState)
         val page = column().apply { setPadding(dp(16), dp(24), dp(16), dp(32)) }
         page.addView(text("Local models", 24f))
-        page.addView(text("One model runs at a time. Pick it from the model menu in chat.", 13f, "#8E97B5"))
+        page.addView(text("One model runs at a time. Picking one in the chat's model menu starts it.", 13f, "#8E97B5"))
 
         problem = text("", 12f, "#FF8A8A").apply {
             background = rounded("#1A2133")
@@ -184,7 +184,7 @@ class ModelsActivity : Activity() {
         val active = state == LlamaServer.State.READY || state == LlamaServer.State.LOADING
         actions.addView(button(if (active) "Stop" else "Run") {
             if (active) Thread { LlamaServer.unload(app, f) }.start()
-            else confirmRam(size) { Thread { LlamaServer.load(app, f) }.start() }
+            else confirmRam(size) { LlamaServer.select(app, LlamaServer.PROVIDER, LlamaServer.id(f)) }
         })
         actions.addView(button("Delete") {
             AlertDialog.Builder(this@ModelsActivity).setMessage("Delete ${ModelStore.displayName(f)}?")

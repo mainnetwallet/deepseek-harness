@@ -6,7 +6,11 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Runs llama.cpp's OpenAI-compatible server natively in router mode. Every downloaded model is listed,
@@ -15,12 +19,21 @@ import java.util.UUID
 object LlamaServer {
     const val PORT = 8089
     const val CONTEXT = 16384
+
+    /** Provider name of the on-device models in the harness model menu. */
+    const val PROVIDER = "local"
     private const val MARKER = "# managed by dsh-android: on-device model"
 
     enum class State { STOPPED, LOADING, READY, FAILED }
 
     @Volatile private var process: Process? = null
     private var drain: Thread? = null
+
+    private val switcher = Executors.newSingleThreadExecutor()
+    private val switches = AtomicInteger()
+
+    /** Models the app stopped itself. Stopping one mid-load makes the server report it as failed. */
+    private val cancelled: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     /** The model that Run was tapped for, until the server has taken over reporting its state. */
     @Volatile var pending: String? = null
@@ -135,22 +148,50 @@ object LlamaServer {
         (0 until data.length()).associate { i ->
             val model = data.getJSONObject(i)
             val status = model.getJSONObject("status")
-            model.getString("id") to when {
-                status.optBoolean("failed") -> State.FAILED
+            val name = model.getString("id")
+            val state = when {
+                status.optBoolean("failed") -> if (name in cancelled) State.STOPPED else State.FAILED
                 status.getString("value") == "loading" -> State.LOADING
                 status.getString("value") == "unloaded" -> State.STOPPED
                 else -> State.READY
             }
+            // Running again, so a later failure is a real one.
+            if (state == State.LOADING || state == State.READY) cancelled.remove(name)
+            name to state
         }
     }.getOrDefault(emptyMap())
 
-    fun load(ctx: Context, file: File) {
+    /**
+     * Applies a model switch: a model of [PROVIDER] is started in place of the running one, and a model of
+     * any other provider stops it. Returns at once; of several quick switches only the last one is applied.
+     */
+    fun select(ctx: Context, provider: String, model: String) {
+        val turn = switches.incrementAndGet()
+        switcher.execute {
+            if (turn != switches.get()) return@execute
+            if (provider != PROVIDER) {
+                unloadExcept(ctx, null)
+                error = ""
+            } else {
+                ModelStore.list(ctx).firstOrNull { id(it) == model }?.let { load(ctx, it) }
+            }
+        }
+    }
+
+    private fun load(ctx: Context, file: File) {
         pending = id(file)
+        cancelled.remove(id(file))
         error = ""
         try {
             sync(ctx)
             waitUntilUp(ctx)
-            request(ctx, "/models/load", JSONObject().put("model", id(file)).toString())
+            // Stop the previous model first, so the two are never in memory together.
+            unloadExcept(ctx, id(file))
+            val state = states(ctx)[id(file)]
+            // The server rejects a load request for a model that is already up.
+            if (state != State.LOADING && state != State.READY) {
+                request(ctx, "/models/load", JSONObject().put("model", id(file)).toString())
+            }
             error = ""
         } catch (e: Exception) {
             // Give the output thread a moment to report why the process exited.
@@ -171,8 +212,17 @@ object LlamaServer {
         throw IllegalStateException("llama-server did not answer within 30 seconds")
     }
 
-    fun unload(ctx: Context, file: File) {
-        runCatching { request(ctx, "/models/unload?wait=1", JSONObject().put("model", id(file)).toString()) }
+    fun unload(ctx: Context, file: File) = unload(ctx, id(file))
+
+    private fun unload(ctx: Context, model: String) {
+        cancelled.add(model)
+        runCatching { request(ctx, "/models/unload?wait=1", JSONObject().put("model", model).toString()) }
+    }
+
+    private fun unloadExcept(ctx: Context, keep: String?) {
+        for ((model, state) in states(ctx)) {
+            if (model != keep && (state == State.LOADING || state == State.READY)) unload(ctx, model)
+        }
     }
 
     /**
@@ -193,7 +243,7 @@ object LlamaServer {
             |    - id: llm-pi-ai-local
             |      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
             |      config:
-            |        provider: local
+            |        provider: $PROVIDER
             |        displayName: On-device
             |        apiKeyEnv: LOCAL_LLM_API_KEY
             |        api: openai-completions

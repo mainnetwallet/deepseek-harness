@@ -205,11 +205,32 @@ class MainActivity : Activity(), ServerState.Listener {
         setContentView(root)
     }
 
-    /** Adds "Manage local models" to the web UI's model menu, which ships prebuilt from npm. */
+    /**
+     * The web UI ships prebuilt from npm, so this adds "Manage local models" to its model menu and reports
+     * each model switch the server accepts to the app.
+     */
     private val MODEL_MENU_SCRIPT = """
         (function () {
           if (window.__dshLocalModels) return;
           window.__dshLocalModels = true;
+          var send = window.fetch;
+          window.fetch = function (input, init) {
+            var sent = send.apply(window, arguments);
+            var choice;
+            try {
+              if (!/(session\/selectModel|subagents\/selectModelByUser)${'$'}/.test(String(input.url || input))) return sent;
+              var args = JSON.parse(init.body).payload.args;
+              choice = args.request || args;
+            } catch (e) {
+              return sent;
+            }
+            sent.then(function (response) { return response.clone().json(); }).then(function (reply) {
+              if (!reply.result.ok) return;
+              location.href = 'dsh-app://select-model?provider=' + encodeURIComponent(choice.provider) +
+                '&model=' + encodeURIComponent(choice.model);
+            }).catch(function () {});
+            return sent;
+          };
           new MutationObserver(function () {
             var menu = document.querySelector('[data-model-menu]');
             if (!menu || menu.querySelector('[data-local-models]')) return;
@@ -241,7 +262,16 @@ class MainActivity : Activity(), ServerState.Listener {
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (request.url.scheme == "dsh-app") {
-                    startActivity(Intent(this@MainActivity, ModelsActivity::class.java))
+                    if (request.url.host == "select-model") {
+                        val provider = request.url.getQueryParameter("provider")
+                        val model = request.url.getQueryParameter("model")
+                        // Frames showing other content must not control the models.
+                        if (request.isForMainFrame && provider != null && model != null) {
+                            LlamaServer.select(applicationContext, provider, model)
+                        }
+                    } else {
+                        startActivity(Intent(this@MainActivity, ModelsActivity::class.java))
+                    }
                     return true
                 }
                 val host = request.url.host

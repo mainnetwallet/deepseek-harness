@@ -46,7 +46,9 @@ installed over the previous one. To use your own key, replace that file (and the
 1. Install the APK (allow "install unknown apps" for your browser/file manager).
 2. Open **DeepSeek Harness**. On the first launch it unpacks the runtime, then starts the server and opens the UI.
 3. In the UI: *Settings → Models* to add your API key, then *Choose workspace* → `/root/workspace`.
-4. Accept the "ignore battery optimisation" prompt so Android does not stop the server in the background.
+4. For on-device models, open *Manage local models* at the bottom of the model menu and download or import a
+   GGUF file. Picking it in the model menu starts it and stops the previous one; picking an API model stops it.
+5. Accept the "ignore battery optimisation" prompt so Android does not stop the server in the background.
    The notification has a **Stop** button; use it to shut the server down.
 
 Requires Android 7.0+ on an arm64 phone (almost every phone made since 2017).
