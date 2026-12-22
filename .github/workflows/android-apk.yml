@@ -43,12 +43,6 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-
-      - uses: docker/setup-buildx-action@v3
-
       - name: Resolve the dsh version to bundle
         run: |
           V="${{ github.event.inputs.dsh_version }}"
@@ -60,31 +54,57 @@ jobs:
           echo "Bundling @deepseek-ai/dsh@$V"
           echo "DSH_VERSION=$V" >> "$GITHUB_ENV"
 
-      - name: Install tools for proot packaging
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf binutils
+      # The native binaries and the Linux runtime are most of the build time and rarely change,
+      # so both are cached and rebuilt only when their inputs change.
+      - name: Cache native binaries (proot + llama-server)
+        id: native
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/jniLibs
+          key: android-native-${{ hashFiles('android/scripts/fetch-proot.sh', 'android/scripts/build-llama.sh') }}
 
-      - name: Fetch proot for Android
-        run: bash android/scripts/fetch-proot.sh
+      - name: Cache Linux runtime
+        id: rootfs
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/assets/rootfs.*
+          key: android-rootfs-${{ env.DSH_VERSION }}-${{ hashFiles('android/scripts/build-rootfs.sh', 'android/scripts/pack_rootfs.py', 'android/rootfs/**') }}
 
-      - name: Build llama.cpp server for Android
-        run: bash android/scripts/build-llama.sh
+      - name: Build native binaries
+        if: steps.native.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf binutils
+          bash android/scripts/fetch-proot.sh
+          bash android/scripts/build-llama.sh
+
+      - uses: docker/setup-qemu-action@v3
+        if: steps.rootfs.outputs.cache-hit != 'true'
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.rootfs.outputs.cache-hit != 'true'
 
       - name: Build the Linux runtime (arm64)
+        if: steps.rootfs.outputs.cache-hit != 'true'
         run: bash android/scripts/build-rootfs.sh
 
-      - name: Install Android SDK packages
+      - name: Install Android SDK packages if missing
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+          if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+          fi
 
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+          cache-read-only: false
 
       - name: Build APK
         working-directory: android
         run: |
-          gradle --no-daemon assembleRelease \
+          gradle --build-cache assembleRelease \
             -PversionCode=${{ github.run_number }} \
             -PversionName="${DSH_VERSION}-${{ github.run_number }}"
           mkdir -p ../dist
@@ -97,12 +117,12 @@ jobs:
           path: dist/deepseek-harness-android.apk
           compression-level: 0
 
-      - name: Publish a download link (pre-release "android-latest")
+      - name: Publish the release ("android-latest")
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete android-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
           gh release create android-latest dist/deepseek-harness-android.apk \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "Android APK (build ${{ github.run_number }})" \
             --notes "DeepSeek Harness ${DSH_VERSION} for Android (arm64). Install the APK and open it; the server starts automatically."
