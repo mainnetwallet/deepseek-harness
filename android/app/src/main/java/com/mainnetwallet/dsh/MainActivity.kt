@@ -202,39 +202,28 @@ class MainActivity : Activity(), ServerState.Listener {
         panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        // Small draggable button that opens the local model screen.
-        val models = TextView(this)
-        models.text = "Local models"
-        models.textSize = 12f
-        models.setTextColor(Color.WHITE)
-        models.setPadding(dp(12), dp(8), dp(12), dp(8))
-        models.background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(Color.parseColor("#E64D6BFE"))
-            cornerRadius = dp(18).toFloat()
-        }
-        var downY = 0f
-        var startY = 0f
-        var moved = false
-        models.setOnTouchListener { v, e ->
-            when (e.action) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    downY = e.rawY
-                    startY = v.translationY
-                    moved = false
-                }
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    if (Math.abs(e.rawY - downY) > dp(8)) moved = true
-                    if (moved) v.translationY = startY + e.rawY - downY
-                }
-                android.view.MotionEvent.ACTION_UP -> if (!moved) v.performClick()
-            }
-            true
-        }
-        models.setOnClickListener { startActivity(Intent(this, ModelsActivity::class.java)) }
-        root.addView(models, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
-
         setContentView(root)
     }
+
+    /** Adds "Manage local models" to the web UI's model menu, which ships prebuilt from npm. */
+    private val MODEL_MENU_SCRIPT = """
+        (function () {
+          if (window.__dshLocalModels) return;
+          window.__dshLocalModels = true;
+          new MutationObserver(function () {
+            var menu = document.querySelector('[data-model-menu]');
+            if (!menu || menu.querySelector('[data-local-models]')) return;
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.setAttribute('data-local-models', '');
+            b.textContent = 'Manage local models  \u203a';
+            b.style.cssText = 'display:block;flex:none;width:100%;padding:10px 12px;border:0;' +
+              'border-top:1px solid rgba(128,128,128,.3);background:transparent;color:inherit;font:inherit;text-align:left';
+            b.onclick = function () { location.href = 'dsh-app://models'; };
+            menu.appendChild(b);
+          }).observe(document.body, { childList: true, subtree: true });
+        })();
+    """.trimIndent()
 
     private fun configureWebView(w: WebView) {
         val s = w.settings
@@ -246,7 +235,15 @@ class MainActivity : Activity(), ServerState.Listener {
         CookieManager.getInstance().setAcceptCookie(true)
 
         w.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                view.evaluateJavascript(MODEL_MENU_SCRIPT, null)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (request.url.scheme == "dsh-app") {
+                    startActivity(Intent(this@MainActivity, ModelsActivity::class.java))
+                    return true
+                }
                 val host = request.url.host
                 if (host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]") return false
                 return try {

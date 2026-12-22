@@ -233,7 +233,7 @@ class ServerService : Service(), ServerState.Listener {
         p.tmp.mkdirs()
         p.fakeProc.mkdirs()
         File(p.home, "workspace").mkdirs()
-        writeLocalProvider(p)
+        LlamaServer.sync(applicationContext)
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val stat = StringBuilder()
         stat.append("cpu  ${cores * 1000} 0 ${cores * 1000} ${cores * 100000} 0 0 0 0 0 0\n")
@@ -243,42 +243,6 @@ class ServerService : Service(), ServerState.Listener {
         File(p.fakeProc, "loadavg").writeText("0.00 0.00 0.00 1/100 1\n")
         File(p.fakeProc, "uptime").writeText("10000.00 10000.00\n")
         File(p.fakeProc, "version").writeText("Linux version 6.1.0-proot (proot@android) (gcc 12.2.0) #1 SMP PREEMPT\n")
-    }
-
-    /**
-     * Registers the on-device model as a provider in the machine-wide patch. The Models page never writes this
-     * file, and the model id stays "local" so switching models needs no server restart. A file the user
-     * wrote themselves is left alone.
-     */
-    private fun writeLocalProvider(p: DshPaths) {
-        val file = File(p.home, ".dsh/cordis.patch.yml")
-        val marker = "# managed by dsh-android: on-device model"
-        if (file.exists() && !file.readText().startsWith(marker)) {
-            log(p, "cordis.patch.yml has custom content; on-device provider not added")
-            return
-        }
-        file.parentFile?.mkdirs()
-        file.writeText(
-            """
-            |$marker
-            |- insert:
-            |    - id: llm-pi-ai-local
-            |      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
-            |      config:
-            |        provider: local
-            |        displayName: On-device
-            |        apiKeyEnv: LOCAL_LLM_API_KEY
-            |        api: openai-completions
-            |        baseURL: http://127.0.0.1:${LlamaServer.PORT}/v1
-            |        compat:
-            |          maxTokensField: max_tokens
-            |        models:
-            |          - id: local
-            |            name: On-device model
-            |            contextWindow: ${LlamaServer.CONTEXT}
-            |            maxTokens: 4096
-            |""".trimMargin()
-        )
     }
 
     private fun failAndStop(message: String) {
@@ -368,7 +332,13 @@ class ServerService : Service(), ServerState.Listener {
             this, 1, Intent(this, ServerService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
         )
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
+        val models = PendingIntent.getActivity(
+            this, 2, Intent(this, ModelsActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
         return builder
+            .addAction(
+                Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_launcher), "Local models", models).build()
+            )
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("DeepSeek Harness")
             .setContentText(text)

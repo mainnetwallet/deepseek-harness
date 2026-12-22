@@ -37,6 +37,10 @@ object ModelStore {
         .filter { f -> f.name.endsWith(".gguf") && (SPLIT.find(f.name)?.groupValues?.get(1)?.toInt() ?: 1) == 1 }
         .sortedBy { it.name }
 
+    fun baseName(model: File) = SPLIT.replace(model.name, "").removeSuffix(".gguf")
+
+    fun displayName(model: File) = baseName(model).substringAfter("__")
+
     fun parts(model: File): List<File> {
         if (!SPLIT.containsMatchIn(model.name)) return listOf(model)
         val prefix = SPLIT.replace(model.name, "")
@@ -135,6 +139,7 @@ object ModelStore {
                     check(c.contentLengthLong < 0 || part.length() == expected) { "Connection lost, tap again to resume" }
                     check(part.renameTo(target)) { "Could not save the file" }
                 }
+                LlamaServer.sync(ctx.applicationContext)
             } catch (e: Exception) {
                 error = e.message ?: "Download failed"
             }
@@ -149,7 +154,7 @@ object ModelStore {
             if (it.moveToFirst()) {
                 val n = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 val s = it.getColumnIndex(OpenableColumns.SIZE)
-                if (n >= 0) name = File(it.getString(n)).name
+                if (n >= 0) name = File(it.getString(n)).name.replace(Regex("[^A-Za-z0-9._-]"), "-")
                 if (s >= 0) size = it.getLong(s)
             }
         }
@@ -164,6 +169,7 @@ object ModelStore {
                 val magic = part.inputStream().use { s -> ByteArray(4).also { s.read(it) } }
                 check(String(magic) == "GGUF") { "This is not a valid GGUF file" }
                 check(part.renameTo(File(dir(app), name))) { "Could not save the file" }
+                LlamaServer.sync(app)
             } catch (e: Exception) {
                 part.delete()
                 error = e.message ?: "Import failed"

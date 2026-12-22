@@ -16,6 +16,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import java.io.File
 import android.widget.TextView
 import java.util.Locale
 
@@ -27,20 +28,21 @@ class ModelsActivity : Activity() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var status: TextView
-    private lateinit var stopButton: Button
+    private lateinit var progressCard: LinearLayout
     private lateinit var progressText: TextView
     private lateinit var progress: ProgressBar
     private lateinit var cancelButton: Button
     private lateinit var mine: LinearLayout
+    private lateinit var hub: LinearLayout
     private lateinit var results: LinearLayout
     private lateinit var search: EditText
-    private var wasBusy = false
+    private var shown = ""
+    @Volatile private var polling = false
 
     private val tick = object : Runnable {
         override fun run() {
             refresh()
-            handler.postDelayed(this, 700)
+            handler.postDelayed(this, 1000)
         }
     }
 
@@ -48,33 +50,33 @@ class ModelsActivity : Activity() {
         super.onCreate(savedInstanceState)
         val page = column().apply { setPadding(dp(16), dp(24), dp(16), dp(32)) }
         page.addView(text("Local models", 24f))
+        page.addView(text("One model runs at a time. Pick it from the model menu in chat.", 13f, "#8E97B5"))
 
-        val card = column().apply {
+        mine = column()
+        page.addView(mine)
+
+        progressCard = column().apply {
             background = rounded("#1A2133")
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        status = text("", 14f)
-        card.addView(status)
-        stopButton = button("Stop model") { Thread { LlamaServer.stop() }.start() }
-        card.addView(stopButton)
-        page.addView(card, spaced())
-
-        progressText = text("", 13f, "#8E97B5")
+        progressText = text("", 13f)
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
         cancelButton = button("Cancel") { ModelStore.cancel() }
-        page.addView(progressText, spaced())
-        page.addView(progress)
-        page.addView(cancelButton)
+        progressCard.addView(progressText)
+        progressCard.addView(progress)
+        progressCard.addView(cancelButton)
+        page.addView(progressCard, spaced())
 
-        page.addView(text("On this phone", 18f), spaced())
-        mine = column()
-        page.addView(mine)
+        hub = column().apply { visibility = View.GONE }
+        page.addView(button("Add from Hugging Face") {
+            hub.visibility = if (hub.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }, spaced())
+        page.addView(hub)
         page.addView(button("Import a .gguf file") {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             startActivityForResult(i, REQ_IMPORT)
         })
 
-        page.addView(text("Download from Hugging Face", 18f), spaced())
         search = EditText(this).apply {
             hint = "Model name or owner/repo"
             setTextColor(Color.WHITE)
@@ -83,17 +85,16 @@ class ModelsActivity : Activity() {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnEditorActionListener { _, _, _ -> runSearch(); true }
         }
-        page.addView(search)
-        page.addView(button("Search") { runSearch() })
+        hub.addView(search)
+        hub.addView(button("Search") { runSearch() })
         results = column()
         SUGGESTED.forEach { s -> results.addView(row(s, "Suggested for 12 GB phones") { search.setText(s); runSearch() }, spaced()) }
-        page.addView(results)
+        hub.addView(results)
 
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#101522"))
             addView(page)
         })
-        showMine()
     }
 
     override fun onResume() {
@@ -113,46 +114,65 @@ class ModelsActivity : Activity() {
     }
 
     private fun refresh() {
-        val name = LlamaServer.model?.substringAfter("__")
-        status.text = when (LlamaServer.state) {
-            LlamaServer.State.STOPPED -> "No model is running"
-            LlamaServer.State.LOADING -> "Loading $name…"
-            LlamaServer.State.READY -> "Ready: $name\nIn chat, pick the model “On-device model”."
-            LlamaServer.State.FAILED -> LlamaServer.error
-        }
-        stopButton.visibility = if (LlamaServer.state in listOf(LlamaServer.State.LOADING, LlamaServer.State.READY)) View.VISIBLE else View.GONE
-
         val busy = ModelStore.busy
-        val show = if (busy) View.VISIBLE else View.GONE
-        progress.visibility = show
-        cancelButton.visibility = show
-        progressText.visibility = if (busy || ModelStore.error.isNotEmpty()) View.VISIBLE else View.GONE
+        progressCard.visibility = if (busy || ModelStore.error.isNotEmpty()) View.VISIBLE else View.GONE
+        progress.visibility = if (busy) View.VISIBLE else View.GONE
+        cancelButton.visibility = progress.visibility
         progressText.text = if (busy) "${ModelStore.label}\n${gb(ModelStore.done)} of ${gb(ModelStore.total)}" else ModelStore.error
         if (ModelStore.total > 0) progress.progress = (ModelStore.done * 1000 / ModelStore.total).toInt()
-        if (wasBusy && !busy) showMine()
-        wasBusy = busy
+
+        if (polling) return
+        polling = true
+        val app = applicationContext
+        Thread {
+            val states = LlamaServer.states(app)
+            handler.post {
+                showMine(states)
+                polling = false
+            }
+        }.start()
     }
 
-    private fun showMine() {
-        mine.removeAllViews()
+    private fun showMine(states: Map<String, LlamaServer.State>) {
         val models = ModelStore.list(this)
-        if (models.isEmpty()) mine.addView(text("Nothing yet. Import a file or download one below.", 13f, "#8E97B5"))
-        for (f in models) {
-            val size = ModelStore.parts(f).sumOf { it.length() }
-            mine.addView(row(f.name.substringAfter("__"), "${gb(size)}. Tap to run, hold to delete.") {
-                confirmRam(size) { Thread { LlamaServer.start(applicationContext, f) }.start() }
-            }.apply {
-                setOnLongClickListener {
-                    AlertDialog.Builder(this@ModelsActivity).setMessage("Delete ${f.name.substringAfter("__")}?")
-                        .setPositiveButton("Delete") { _, _ ->
-                            if (LlamaServer.model == f.name) LlamaServer.stop()
-                            ModelStore.parts(f).forEach { it.delete() }
-                            showMine()
-                        }.setNegativeButton("Keep", null).show()
-                    true
-                }
-            }, spaced())
+        val snapshot = models.joinToString { "${it.name}=${states[LlamaServer.id(it)]}" }
+        if (snapshot == shown && mine.childCount > 0) return
+        shown = snapshot
+        mine.removeAllViews()
+        if (models.isEmpty()) mine.addView(text("Nothing yet. Import a file or download one below.", 13f, "#8E97B5"), spaced())
+        for (f in models) mine.addView(card(f, states[LlamaServer.id(f)] ?: LlamaServer.State.STOPPED), spaced())
+    }
+
+    private fun card(f: File, state: LlamaServer.State) = column().apply {
+        val app = applicationContext
+        val size = ModelStore.parts(f).sumOf { it.length() }
+        val label = when (state) {
+            LlamaServer.State.STOPPED -> "Stopped"
+            LlamaServer.State.LOADING -> "Loading…"
+            LlamaServer.State.READY -> "Running"
+            LlamaServer.State.FAILED -> "Failed to load"
         }
+        background = rounded("#1A2133")
+        setPadding(dp(14), dp(12), dp(14), dp(8))
+        addView(text(ModelStore.displayName(f), 15f))
+        addView(text("${gb(size)}, $label", 12f, if (state == LlamaServer.State.READY) "#6EDC8C" else "#8E97B5"))
+        val actions = LinearLayout(this@ModelsActivity)
+        val active = state == LlamaServer.State.READY || state == LlamaServer.State.LOADING
+        actions.addView(button(if (active) "Stop" else "Run") {
+            if (active) Thread { LlamaServer.unload(app, f) }.start()
+            else confirmRam(size) { Thread { LlamaServer.load(app, f) }.start() }
+        })
+        actions.addView(button("Delete") {
+            AlertDialog.Builder(this@ModelsActivity).setMessage("Delete ${ModelStore.displayName(f)}?")
+                .setPositiveButton("Delete") { _, _ ->
+                    Thread {
+                        LlamaServer.unload(app, f)
+                        ModelStore.parts(f).forEach { it.delete() }
+                        LlamaServer.sync(app)
+                    }.start()
+                }.setNegativeButton("Keep", null).show()
+        })
+        addView(actions)
     }
 
     private fun totalRam(): Long {
