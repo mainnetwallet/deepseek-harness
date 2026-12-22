@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.util.UUID
 
@@ -18,7 +19,23 @@ object LlamaServer {
 
     enum class State { STOPPED, LOADING, READY, FAILED }
 
-    private var process: Process? = null
+    @Volatile private var process: Process? = null
+    private var drain: Thread? = null
+
+    /** The model that Run was tapped for, until the server has taken over reporting its state. */
+    @Volatile var pending: String? = null
+        private set
+
+    /** Why the last start or load failed; empty when nothing is wrong. */
+    @Volatile var error = ""
+        private set
+
+    private val recent = ArrayDeque<String>()
+
+    /** The most useful recent server lines: errors if there are any, otherwise the last output. */
+    fun logTail(): String = synchronized(recent) {
+        recent.filter { " E " in it }.ifEmpty { recent.toList() }.takeLast(8).joinToString("\n")
+    }
 
     /** Random per-install key, so other apps on the phone cannot use the server. */
     fun apiKey(ctx: Context): String {
@@ -53,10 +70,39 @@ object LlamaServer {
         // Passed through the environment so the key does not show up in the command line.
         pb.environment()["LLAMA_API_KEY"] = apiKey(ctx)
         pb.environment()["LLAMA_CACHE"] = File(DshPaths(ctx).base, "llama-cache").path
-        val proc = runCatching { pb.start() }.getOrNull() ?: return
+        // Android apps start without a usable HOME or /tmp.
+        val paths = DshPaths(ctx)
+        paths.tmp.mkdirs()
+        paths.logs.mkdirs()
+        pb.directory(paths.base)
+        pb.environment()["HOME"] = paths.base.path
+        pb.environment()["TMPDIR"] = paths.tmp.path
+        synchronized(recent) { recent.clear() }
+        val proc = try {
+            pb.start()
+        } catch (e: Exception) {
+            error = "Could not run llama-server: ${e.message}"
+            return
+        }
         process = proc
-        // Drain the output so the server never blocks on a full pipe.
-        Thread { runCatching { proc.inputStream.bufferedReader().forEachLine { } } }.start()
+        val log = File(paths.logs, "llama-server.log")
+        // Drain the output so the server never blocks on a full pipe, and keep it for diagnosis.
+        drain = Thread {
+            runCatching {
+                log.writeText("")
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    synchronized(recent) {
+                        recent.addLast(line)
+                        if (recent.size > 60) recent.removeFirst()
+                    }
+                    if (log.length() > 1_000_000) log.writeText("")
+                    log.appendText(line + "\n")
+                }
+            }
+            val code = runCatching { proc.waitFor() }.getOrDefault(-1)
+            // stop() clears the reference first, so this only reports unexpected exits.
+            if (process === proc) error = "llama-server stopped (exit code $code)\n${logTail()}"
+        }.also { it.start() }
     }
 
     private fun running(p: Process) = try {
@@ -67,7 +113,7 @@ object LlamaServer {
     }
 
     private fun request(ctx: Context, path: String, body: String? = null): String {
-        val c = URL("http://127.0.0.1:$PORT$path").openConnection() as HttpURLConnection
+        val c = URL("http://127.0.0.1:$PORT$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
         c.connectTimeout = 2000
         c.readTimeout = 30_000
         c.setRequestProperty("Authorization", "Bearer ${apiKey(ctx)}")
@@ -76,7 +122,10 @@ object LlamaServer {
             c.setRequestProperty("Content-Type", "application/json")
             c.outputStream.use { it.write(body.toByteArray()) }
         }
-        check(c.responseCode == 200) { "Local server returned ${c.responseCode}" }
+        val code = c.responseCode
+        check(code == 200) {
+            "Local server returned $code: ${c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(300)}"
+        }
         return c.inputStream.bufferedReader().use { it.readText() }
     }
 
@@ -96,11 +145,30 @@ object LlamaServer {
     }.getOrDefault(emptyMap())
 
     fun load(ctx: Context, file: File) {
-        sync(ctx)
-        // A freshly started server needs a moment before it accepts requests.
-        var tries = 0
-        while (tries++ < 20 && runCatching { request(ctx, "/health") }.isFailure) Thread.sleep(500)
-        runCatching { request(ctx, "/models/load", JSONObject().put("model", id(file)).toString()) }
+        pending = id(file)
+        error = ""
+        try {
+            sync(ctx)
+            waitUntilUp(ctx)
+            request(ctx, "/models/load", JSONObject().put("model", id(file)).toString())
+            error = ""
+        } catch (e: Exception) {
+            // Give the output thread a moment to report why the process exited.
+            drain?.join(1000)
+            if (error.isEmpty()) error = "Could not start the model: ${e.message}\n${logTail()}"
+        } finally {
+            pending = null
+        }
+    }
+
+    /** A freshly started server needs a moment before it accepts requests. */
+    private fun waitUntilUp(ctx: Context) {
+        repeat(60) {
+            if (runCatching { request(ctx, "/health") }.isSuccess) return
+            check(process?.let { running(it) } == true) { "llama-server is not running" }
+            Thread.sleep(500)
+        }
+        throw IllegalStateException("llama-server did not answer within 30 seconds")
     }
 
     fun unload(ctx: Context, file: File) {

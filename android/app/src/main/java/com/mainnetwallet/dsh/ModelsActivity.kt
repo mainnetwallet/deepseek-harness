@@ -33,6 +33,7 @@ class ModelsActivity : Activity() {
     private lateinit var progress: ProgressBar
     private lateinit var cancelButton: Button
     private lateinit var mine: LinearLayout
+    private lateinit var problem: TextView
     private lateinit var hub: LinearLayout
     private lateinit var results: LinearLayout
     private lateinit var search: EditText
@@ -51,6 +52,14 @@ class ModelsActivity : Activity() {
         val page = column().apply { setPadding(dp(16), dp(24), dp(16), dp(32)) }
         page.addView(text("Local models", 24f))
         page.addView(text("One model runs at a time. Pick it from the model menu in chat.", 13f, "#8E97B5"))
+
+        problem = text("", 12f, "#FF8A8A").apply {
+            background = rounded("#1A2133")
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setTextIsSelectable(true)
+            visibility = View.GONE
+        }
+        page.addView(problem, spaced())
 
         mine = column()
         page.addView(mine)
@@ -127,20 +136,35 @@ class ModelsActivity : Activity() {
         Thread {
             val states = LlamaServer.states(app)
             handler.post {
+                showProblem(states)
                 showMine(states)
                 polling = false
             }
         }.start()
     }
 
+    private fun showProblem(states: Map<String, LlamaServer.State>) {
+        val message = LlamaServer.error.ifEmpty {
+            if (LlamaServer.State.FAILED in states.values) "The model failed to load\n${LlamaServer.logTail()}" else ""
+        }
+        problem.visibility = if (message.isEmpty()) View.GONE else View.VISIBLE
+        // Setting the same text again would drop the user's selection.
+        if (problem.text.toString() != message) problem.text = message
+    }
+
     private fun showMine(states: Map<String, LlamaServer.State>) {
         val models = ModelStore.list(this)
-        val snapshot = models.joinToString { "${it.name}=${states[LlamaServer.id(it)]}" }
+        fun stateOf(f: File): LlamaServer.State {
+            val state = states[LlamaServer.id(f)] ?: LlamaServer.State.STOPPED
+            val starting = LlamaServer.pending == LlamaServer.id(f) && state != LlamaServer.State.READY
+            return if (starting) LlamaServer.State.LOADING else state
+        }
+        val snapshot = models.joinToString { "${it.name}=${stateOf(it)}" }
         if (snapshot == shown && mine.childCount > 0) return
         shown = snapshot
         mine.removeAllViews()
         if (models.isEmpty()) mine.addView(text("Nothing yet. Import a file or download one below.", 13f, "#8E97B5"), spaced())
-        for (f in models) mine.addView(card(f, states[LlamaServer.id(f)] ?: LlamaServer.State.STOPPED), spaced())
+        for (f in models) mine.addView(card(f, stateOf(f)), spaced())
     }
 
     private fun card(f: File, state: LlamaServer.State) = column().apply {
