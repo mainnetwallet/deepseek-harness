@@ -66,6 +66,9 @@ jobs:
       - name: Fetch proot for Android
         run: bash android/scripts/fetch-proot.sh
 
+      - name: Build llama.cpp server for Android
+        run: bash android/scripts/build-llama.sh
+
       - name: Build the Linux runtime (arm64)
         run: bash android/scripts/build-rootfs.sh
 

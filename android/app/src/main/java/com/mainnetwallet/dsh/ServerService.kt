@@ -220,6 +220,7 @@ class ServerService : Service(), ServerState.Listener {
             "TMPDIR=/tmp",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "DSH_HOME=/root/.dsh",
+            "LOCAL_LLM_API_KEY=${LlamaServer.apiKey(this)}",
             "/usr/local/bin/dsh",
             "--profile", "web",
             "--no-open",
@@ -232,6 +233,7 @@ class ServerService : Service(), ServerState.Listener {
         p.tmp.mkdirs()
         p.fakeProc.mkdirs()
         File(p.home, "workspace").mkdirs()
+        writeLocalProvider(p)
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val stat = StringBuilder()
         stat.append("cpu  ${cores * 1000} 0 ${cores * 1000} ${cores * 100000} 0 0 0 0 0 0\n")
@@ -243,6 +245,42 @@ class ServerService : Service(), ServerState.Listener {
         File(p.fakeProc, "version").writeText("Linux version 6.1.0-proot (proot@android) (gcc 12.2.0) #1 SMP PREEMPT\n")
     }
 
+    /**
+     * Registers the on-device model as a provider in the machine-wide patch. The Models page never writes this
+     * file, and the model id stays "local" so switching models needs no server restart. A file the user
+     * wrote themselves is left alone.
+     */
+    private fun writeLocalProvider(p: DshPaths) {
+        val file = File(p.home, ".dsh/cordis.patch.yml")
+        val marker = "# managed by dsh-android: on-device model"
+        if (file.exists() && !file.readText().startsWith(marker)) {
+            log(p, "cordis.patch.yml has custom content; on-device provider not added")
+            return
+        }
+        file.parentFile?.mkdirs()
+        file.writeText(
+            """
+            |$marker
+            |- insert:
+            |    - id: llm-pi-ai-local
+            |      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+            |      config:
+            |        provider: local
+            |        displayName: On-device
+            |        apiKeyEnv: LOCAL_LLM_API_KEY
+            |        api: openai-completions
+            |        baseURL: http://127.0.0.1:${LlamaServer.PORT}/v1
+            |        compat:
+            |          maxTokensField: max_tokens
+            |        models:
+            |          - id: local
+            |            name: On-device model
+            |            contextWindow: ${LlamaServer.CONTEXT}
+            |            maxTokens: 4096
+            |""".trimMargin()
+        )
+    }
+
     private fun failAndStop(message: String) {
         ServerState.update(ServerState.Phase.ERROR, message)
         stopForegroundCompat()
@@ -252,6 +290,7 @@ class ServerService : Service(), ServerState.Listener {
     private fun shutdown() {
         stopRequested = true
         killProcess()
+        Thread { LlamaServer.stop() }.start()
         ServerState.update(ServerState.Phase.IDLE, "Server stopped")
         stopForegroundCompat()
         stopSelf()
