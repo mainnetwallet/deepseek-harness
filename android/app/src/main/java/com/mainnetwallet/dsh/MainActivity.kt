@@ -75,11 +75,23 @@ class MainActivity : Activity(), ServerState.Listener {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_FILE) {
-            fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+            fileCallback?.onReceiveValue(pickedUris(resultCode, data))
             fileCallback = null
         } else {
             super.onActivityResult(requestCode, resultCode, data)
         }
+    }
+
+    /**
+     * FileChooserParams.parseResult only reads Intent.data, but some galleries (Samsung among them)
+     * return the picked items in clipData, which would silently drop the selection.
+     */
+    private fun pickedUris(resultCode: Int, data: Intent?): Array<Uri>? {
+        if (resultCode != RESULT_OK || data == null) return null
+        val clip = data.clipData
+        val picked = if (clip == null) emptyList() else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+        if (picked.isNotEmpty()) return picked.toTypedArray()
+        return data.data?.let { arrayOf(it) }
     }
 
     // ---- state -> UI ----
@@ -295,7 +307,11 @@ class MainActivity : Activity(), ServerState.Listener {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = filePathCallback
                 return try {
-                    startActivityForResult(fileChooserParams.createIntent(), REQ_FILE)
+                    val intent = fileChooserParams.createIntent()
+                    if (fileChooserParams.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    startActivityForResult(intent, REQ_FILE)
                     true
                 } catch (e: Exception) {
                     fileCallback = null
