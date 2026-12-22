@@ -2,6 +2,9 @@
 // bundles that the APK ships (the APK installs dsh from npm, not from this source tree):
 //   1. a "New chat" button in the conversation header
 //   2. a "Photo" entry in the composer's + menu that opens an image-only picker
+// and Android defaults for new sessions, applied to the shipped base profile:
+//   3. permission mode "danger-full-access" (no sandbox, no approval prompts)
+//   4. agent team enabled
 // Every anchor must match exactly once; a dsh upgrade that moves one fails the build.
 // Usage: node patch-web-ui.mjs <node_modules dir>
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -10,8 +13,8 @@ import { join } from 'node:path'
 const modules = process.argv[2]
 if (!modules) throw new Error('usage: node patch-web-ui.mjs <node_modules dir>')
 
-function patch(pkg, edits) {
-  const file = join(modules, '@deepseek-ai', pkg, 'lib', 'client.js')
+function patch(pkg, edits, path = 'lib/client.js') {
+  const file = join(modules, '@deepseek-ai', pkg, path)
   let code = readFileSync(file, 'utf8')
   for (const [name, anchor, replacement] of edits) {
     const count = code.split(anchor).length - 1
@@ -61,3 +64,14 @@ patch('dsh-client-ui-conversation', [
 patch('dsh-client-ui-commands', [
   ['add section', 'add:[`file`,`goal`', 'add:[`file`,`photo`,`goal`'],
 ])
+
+// DSH_PERMISSION_MODE still overrides the permission default.
+patch('dsh-base', [
+  ['sandbox mode',
+    "mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'",
+    "mode: !!js process.env.DSH_PERMISSION_MODE ?? 'danger-full-access'"],
+  ['approval policy',
+    "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write')",
+    "(process.env.DSH_PERMISSION_MODE ?? 'danger-full-access')"],
+  ['agent team', 'maxTasks: 256', 'maxTasks: 256\n        defaultEnabled: true'],
+], 'cordis.patch.yml')
