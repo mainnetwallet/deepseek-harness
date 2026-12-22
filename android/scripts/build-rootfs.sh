@@ -23,6 +23,9 @@ echo "::group::npm install @deepseek-ai/dsh@$DSH_VERSION (linux/arm64)"
     --os=linux --cpu=arm64 --libc=glibc "@deepseek-ai/dsh@${DSH_VERSION}"
   test -f node_modules/@deepseek-ai/dsh/lib/bin.js
 
+  # Android web UI additions (New chat button, Photo upload).
+  node "$android/rootfs/patch-web-ui.mjs" "$PWD/node_modules"
+
   # Keep the APK smaller. The bundled LibreOffice (Office document conversion, ~230 MB) is optional;
   # set KEEP_LIBREOFFICE=1 to ship it anyway.
   if [ "${KEEP_LIBREOFFICE:-0}" != "1" ]; then
