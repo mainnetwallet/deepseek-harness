@@ -185,8 +185,12 @@ jobs:
       - name: Build installer
         env:
           DSH_DESKTOP_PACKAGE_CACHE_DIR: ${{ github.workspace }}/../../dsh-package-cache
-        shell: bash
-        run: pnpm run package:desktop:win:x64:unsigned 2>&1 | tee build.log
+        # PowerShell with System32 first: Git's GNU tar reads "D:\..." as a remote host.
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:PATH"
+          pnpm run package:desktop:win:x64:unsigned 2>&1 | Tee-Object -FilePath build.log
+          exit $LASTEXITCODE
       - name: Report the build error
         if: failure()
         shell: bash
