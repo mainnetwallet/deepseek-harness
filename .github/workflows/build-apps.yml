@@ -66,14 +66,14 @@ jobs:
       # so both are cached and rebuilt only when their inputs change.
       - name: Cache native binaries (proot + llama-server)
         id: native
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: android/app/src/main/jniLibs
           key: android-native-${{ hashFiles('android/scripts/fetch-proot.sh', 'android/scripts/build-llama.sh') }}
 
       - name: Cache Linux runtime
         id: rootfs
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: android/app/src/main/assets/rootfs.*
           key: android-rootfs-${{ env.DSH_VERSION }}-${{ hashFiles('android/scripts/build-rootfs.sh', 'android/scripts/pack_rootfs.py', 'android/rootfs/**') }}
@@ -84,6 +84,12 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf binutils
           bash android/scripts/fetch-proot.sh
           bash android/scripts/build-llama.sh
+
+      - if: steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: android/app/src/main/jniLibs
+          key: android-native-${{ hashFiles('android/scripts/fetch-proot.sh', 'android/scripts/build-llama.sh') }}
 
       - uses: docker/setup-qemu-action@v3
         if: steps.rootfs.outputs.cache-hit != 'true'
@@ -96,6 +102,12 @@ jobs:
       - name: Build the Linux runtime (arm64)
         if: steps.rootfs.outputs.cache-hit != 'true'
         run: bash android/scripts/build-rootfs.sh
+
+      - if: steps.rootfs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: android/app/src/main/assets/rootfs.*
+          key: android-rootfs-${{ env.DSH_VERSION }}-${{ hashFiles('android/scripts/build-rootfs.sh', 'android/scripts/pack_rootfs.py', 'android/rootfs/**') }}
 
       - name: Install Android SDK packages if missing
         run: |
@@ -111,14 +123,23 @@ jobs:
 
       - name: Build APK
         working-directory: android
+        shell: bash
         run: |
           gradle --build-cache assembleRelease \
             -PversionCode=$((100 + ${{ github.run_number }})) \
-            -PversionName="${DSH_VERSION}-${{ github.run_number }}"
+            -PversionName="${DSH_VERSION}-${{ github.run_number }}" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release.apk ../dist/deepseek-harness-android.apk
           ls -lh ../dist
 
+      - name: Report the build error
+        if: failure()
+        shell: bash
+        run: |
+          log="$GITHUB_WORKSPACE/build.log"
+          [ -f "$log" ] || exit 0
+          msg="$( (grep -iE -A8 'went wrong|^e:|error:|ERR' "$log" | head -50; echo '--- tail ---'; tail -30 "$log") | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          echo "::error title=Android build log::$msg"
       - uses: actions/upload-artifact@v4
         with:
           name: deepseek-harness-android
@@ -164,7 +185,14 @@ jobs:
       - name: Build installer
         env:
           DSH_DESKTOP_PACKAGE_CACHE_DIR: ${{ github.workspace }}/../../dsh-package-cache
-        run: pnpm run package:desktop:win:x64:unsigned
+        shell: bash
+        run: pnpm run package:desktop:win:x64:unsigned 2>&1 | tee build.log
+      - name: Report the build error
+        if: failure()
+        shell: bash
+        run: |
+          msg="$( (grep -iE -B3 -A8 'error|failed' build.log | head -60; echo '--- tail ---'; tail -40 build.log) | cut -c1-300 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          echo "::error title=Windows build log::$msg"
       - uses: actions/upload-artifact@v4
         with:
           name: deepseek-harness-windows
