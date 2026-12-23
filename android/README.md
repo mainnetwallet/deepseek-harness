@@ -29,9 +29,9 @@ APK
 ## Building the APK (GitHub Actions)
 
 1. In the repository's **Actions** tab, enable workflows if GitHub asks (forks have them disabled by default).
-2. Run **Android APK** (Actions → *Android APK* → *Run workflow*), or push to the `app-builds` branch.
+2. Run **Build apps** (Actions → *Build apps* → *Run workflow*), or push to the `app-builds` branch.
 3. When it finishes, download `deepseek-harness-android.apk` from the run's **Artifacts**, or from the
-   **Releases** page (pre-release `android-latest`).
+   **Releases** page (pre-release `app-latest`).
 
 The workflow takes roughly 15–30 minutes. By default it bundles the `@deepseek-ai/dsh` version found in
 `apps/cli/package.json`; the *dsh_version* input overrides it.

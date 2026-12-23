@@ -1,29 +1,37 @@
-name: Android APK
+name: Build apps
 
-# Builds the DeepSeek Harness Android app (android/) into an installable APK.
-# Run it from the Actions tab ("Run workflow"), or just push to the app-builds branch.
+# Builds the Android APK and the Windows installer in parallel and updates the one "app-latest" release.
 on:
   workflow_dispatch:
     inputs:
       dsh_version:
-        description: "npm version of @deepseek-ai/dsh to bundle (empty = the version in apps/cli/package.json)"
+        description: "Android only: npm version of @deepseek-ai/dsh (empty = apps/cli/package.json)"
         required: false
         default: ""
   push:
     branches: [app-builds]
-    paths:
-      - "android/**"
-      - ".github/workflows/android-apk.yml"
 
 permissions:
   contents: write
 
 concurrency:
-  group: android-apk
+  group: build-apps
   cancel-in-progress: true
 
 jobs:
-  build:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Create the release once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view app-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+          gh release create app-latest --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "DeepSeek Harness apps" --notes "Latest Android APK and Windows installer (unsigned)."
+
+  android:
+    needs: release
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -105,7 +113,7 @@ jobs:
         working-directory: android
         run: |
           gradle --build-cache assembleRelease \
-            -PversionCode=${{ github.run_number }} \
+            -PversionCode=$((100 + ${{ github.run_number }})) \
             -PversionName="${DSH_VERSION}-${{ github.run_number }}"
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release.apk ../dist/deepseek-harness-android.apk
@@ -117,12 +125,61 @@ jobs:
           path: dist/deepseek-harness-android.apk
           compression-level: 0
 
-      - name: Publish the release ("android-latest")
+      - name: Update the app-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload app-latest dist/deepseek-harness-android.apk --clobber --repo "$GITHUB_REPOSITORY"
+
+  windows:
+    needs: release
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v5.0.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "^24.22.3"
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../../dsh-package-cache
+          key: windows-package-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: windows-package-
+      - uses: actions/setup-dotnet@v5.4.0
+        with:
+          dotnet-version: "10.0.x"
+      - run: pnpm install --frozen-lockfile
+      - name: Write packaging settings
+        shell: pwsh
+        # .invalid never resolves, so this build never receives a mandatory update block.
+        run: |
+          @(
+            'DSH_DESKTOP_APP_ID=com.deepseek.harness'
+            'DSH_DESKTOP_AUTO_UPDATE_ENV=production'
+            'DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=https://updates.invalid'
+            'DSH_DESKTOP_WINDOWS_COMPRESSION_LEVEL=1'
+          ) | Set-Content apps/desktop/.env.windows
+      - name: Build installer
+        env:
+          DSH_DESKTOP_PACKAGE_CACHE_DIR: ${{ github.workspace }}/../../dsh-package-cache
+        run: pnpm run package:desktop:win:x64:unsigned
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-harness-windows
+          path: apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/*.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-build-logs
+          path: apps/desktop/.desktop-build/packaging-runs/
+          include-hidden-files: true
+      - name: Update the app-latest release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete android-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
-          gh release create android-latest dist/deepseek-harness-android.apk \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "Android APK (build ${{ github.run_number }})" \
-            --notes "DeepSeek Harness ${DSH_VERSION} for Android (arm64). Install the APK and open it; the server starts automatically."
+          cp apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/*.exe deepseek-harness-windows-setup.exe
+          gh release upload app-latest deepseek-harness-windows-setup.exe --clobber --repo "$GITHUB_REPOSITORY"
