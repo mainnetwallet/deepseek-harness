@@ -1,7 +1,7 @@
 name: Android APK
 
 # Builds the DeepSeek Harness Android app (android/) into an installable APK.
-# Run it from the Actions tab ("Run workflow"), or just push to the android-apk branch.
+# Run it from the Actions tab ("Run workflow"), or just push to the app-builds branch.
 on:
   workflow_dispatch:
     inputs:
@@ -10,7 +10,7 @@ on:
         required: false
         default: ""
   push:
-    branches: [android-apk]
+    branches: [app-builds]
     paths:
       - "android/**"
       - ".github/workflows/android-apk.yml"

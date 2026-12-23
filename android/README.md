@@ -29,7 +29,7 @@ APK
 ## Building the APK (GitHub Actions)
 
 1. In the repository's **Actions** tab, enable workflows if GitHub asks (forks have them disabled by default).
-2. Run **Android APK** (Actions → *Android APK* → *Run workflow*), or push to the `android-apk` branch.
+2. Run **Android APK** (Actions → *Android APK* → *Run workflow*), or push to the `app-builds` branch.
 3. When it finishes, download `deepseek-harness-android.apk` from the run's **Artifacts**, or from the
    **Releases** page (pre-release `android-latest`).
 

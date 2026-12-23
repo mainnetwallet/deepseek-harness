@@ -1,0 +1,65 @@
+name: Windows EXE
+
+# Builds an unsigned DeepSeek Harness installer for Windows x64 on a GitHub-hosted runner.
+# Run it from the Actions tab, or push a change to this file on the app-builds branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [app-builds]
+    paths:
+      - ".github/workflows/windows-exe.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-exe
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v5.0.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "^24.22.3"
+      - uses: actions/setup-dotnet@v5.4.0
+        with:
+          dotnet-version: "10.0.x"
+      - run: pnpm install --frozen-lockfile
+      - name: Write packaging settings
+        shell: pwsh
+        # .invalid never resolves, so this build never receives a mandatory update block.
+        run: |
+          @(
+            'DSH_DESKTOP_APP_ID=com.deepseek.harness'
+            'DSH_DESKTOP_AUTO_UPDATE_ENV=production'
+            'DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=https://updates.invalid'
+          ) | Set-Content apps/desktop/.env.windows
+      - name: Build installer
+        run: pnpm run package:desktop:win:x64:unsigned
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-harness-windows
+          path: apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/*.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-build-logs
+          path: apps/desktop/.desktop-build/packaging-runs/
+          include-hidden-files: true
+      - name: Publish the release ("windows-latest")
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete windows-latest --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" || true
+          gh release create windows-latest apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/*.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "Windows installer (build ${{ github.run_number }})" \
+            --notes "Unsigned Windows x64 installer."
